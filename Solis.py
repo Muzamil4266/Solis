@@ -140,7 +140,7 @@ def save_copy(source, target):
 class Solis:
     def __init__(self,root):
         self.root=root
-        root.title('Solis 1.3')
+        root.title('Solis 1.5')
         bg,fg,gold='#101922','#edf4f7','#ffc776'
         root.configure(bg=bg,padx=26,pady=22)
         root.resizable(False,False)
@@ -279,10 +279,10 @@ class Solis:
             elif kind=='progress':
                 self.progress(data)
                 self.status.set('Reading your recording…' if data<13 else
-                                'Analyzing channels and levels…' if data<30 else
+                                'Analyzing the full recording…' if data<33 else
                                 'Cleaning speech…' if data<77 else
-                                'Balancing voice levels…' if data<90 else
-                                'Adjusting loudness and limiting peaks…' if data<94 else
+                                'Balancing voice levels…' if data<87 else
+                                'Checking loudness and peaks…' if data<94 else
                                 'Preparing WAV and playback…')
             else:
                 self.busy=False

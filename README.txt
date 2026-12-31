@@ -1,4 +1,9 @@
-Solis 1.3  |  Windows x64  |  Voice cleanup
+Solis 1.5  |  Windows x64  |  Voice cleanup
+
+UPDATING FROM 1.3 OR 1.4
+Close Solis before extracting the files. Keep Timeline.h and SpeechContext.h alongside
+Solis.cpp for rebuilds. Install all files together, including the updated
+Solis.exe and Solis.py. No additional packages or models are needed.
 
 GET STARTED
 Extract the entire ZIP into a writable folder. Keep all files together.
@@ -47,6 +52,35 @@ recognize words or require a language pack. You can use any language
 or switch languages mid-recording. Performance can vary with the voice,
 pronunciation, recording conditions and sounds represented during training.
 
+CHANGES IN 1.5
+Before denoising, Solis analyzes the complete recording in 10 ms frames.
+It estimates the background across the file and in a moving four-second
+window. It tracks periodic sounds, changes in high-frequency energy and
+the position of likely taps. A recurring pitch range can help protect
+a quieter syllable. This does not identify the speaker.
+
+Solis checks likely taps against the denoiser's decision and uses a short
+gain dip around the peak. It also checks the provisional mix for residual
+bursts away from speech. A final loudness and oversampled peak check allows
+one corrective pass from the mix if needed. The checks estimate signal
+quality and cannot verify every word or guarantee a silent background.
+
+The original 21.408-second phone test and a longer narration were used for
+development. Private recordings are excluded from this distribution.
+The bundled self-test now checks measured output loudness and peak level.
+
+CHANGES IN 1.4
+Solis scans the whole recording for sustained speech using pitch regularity,
+neural speech probability and how much sound survived denoising. A short
+burst of noise is less likely to trigger the full speech boost. When there
+is enough evidence of speech, the engine checks both sides of each frame
+and protects word beginnings, endings and short gaps. It reduces the amount
+of unprocessed sound mixed back into the voice during sudden disturbances.
+The background estimate affects suppression away from speech. When the
+engine cannot find enough reliable speech, this additional pass stays off.
+Check quieter words by ear. Overlapping taps and other speakers may remain,
+and isolated, unvoiced or whispered sounds may be reduced.
+
 HOW IT WORKS
 The C++ engine measures stereo width, level, periodicity, fast transients
 and neural suppression in short windows. Likely rumble, handling noise and
@@ -75,8 +109,9 @@ Moving the mic closer and shielding it from wind still help.
 TEST NOTES
 The bundled 8.465-second test uses Flite speech with white noise and
 60 Hz hum. The self-test checks the cleaned output, preview durations,
-full-length sample decoding,
-save operation and protection against overwriting an existing file.
+full-length sample decoding, save operation and protection against overwriting an existing file.
+A second test generates a synthetic rub and tap between two phrases,
+then verifies the quieter phrase and the reduction of the disturbance.
 Additional Linux tests covered quiet speech, silence, noise, synthetic
 wind, a modulated noise proxy for whispers, two speech levels, a tone,
 very short clips and 12 file formats. These do not establish intelligibility
@@ -90,7 +125,7 @@ REBUILD
 From an x64 Visual Studio developer prompt in this folder, run
 cl /O2 /std:c++17 /EHsc Solis.cpp /Fe:Solis.exe winmm.lib
 The supplied worker was built with Zig 0.13.0 using
-zig cc -target x86_64-windows-gnu -O3 -s Solis.cpp -o Solis.exe -lwinmm
+zig cc -fno-exceptions -target x86_64-windows-gnu -O3 -s Solis.cpp -o Solis.exe -lwinmm
 
 THIRD-PARTY MATERIAL
 rnnoise.dll is from the PyRNNoise 0.4.6 win_amd64 wheel, by Zhendong Peng.

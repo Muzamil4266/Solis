@@ -26,7 +26,9 @@ struct Meter{
         return -140;
     }
 };
-struct Frame{float level,peak,prob,period,retained,brightness,raw,crest;};
+struct Frame{float level,peak,prob,period,retained,brightness,raw,crest,support,cut;bool anchor;};
+#include "Timeline.h"
+#include "SpeechContext.h"
 #include "Master.h"
 #include "Features.h"
 int fail(const char* s){fprintf(stderr,"%s\n",s);return 1;}
@@ -74,6 +76,9 @@ int main(int argc,char**argv){
     if(!count||ferror(in))return fail("Empty or unreadable audio.");
     rewind(in);
     int level=input.percentile(.95);
+    Timeline timeline;
+    if(!timeline.scan(in,count,int(total-(long long)(count-1)*N),level))
+        return fail("Cannot analyze the recording.");
     double pre=amp(bound(fmin(-20-level,-2-db(peak)),-40,40));
     Frame *frames=(Frame*)calloc(count,sizeof(Frame));
     auto state=create(nullptr);
@@ -88,7 +93,7 @@ int main(int argc,char**argv){
     double noise=bound((32-(level-input.percentile(.15)))/24.,0,1);
     double low=0,alpha=1-exp(-6.283185307*(35+noise*20)/48000);
     for(long long end=total;end>0;){
-        report(26+int(4*(total-end)/total));
+        report(30+int(3*(total-end)/total));
         int len=end>block?block:(int)end;
         end-=len;
         if(seek64(in,end*4,SEEK_SET)||fread(buf,4,len,in)!=(size_t)len)return fail("Read error.");
@@ -102,9 +107,9 @@ int main(int argc,char**argv){
     if(fflush(in))return fail("Scratch flush failed.");
     rewind(in);
     Features features;
-    double blend=.04;
+    double blend=0;
     for(int i=0;i<count+2;i++){
-        report(30+47*i/(count+2));
+        report(33+43*i/(count+2));
         memset(x,0,sizeof x);
         if(i<count && fread(x,4,N,in)!=(size_t)(i==count-1?total-(long long)i*N:N))return fail("Read error.");
         for(int j=0;j<N;j++){
@@ -120,12 +125,19 @@ int main(int argc,char**argv){
             wet+=v*v; raw+=dry[t%3][j]*dry[t%3][j];
         }
         double retained=bound(sqrt(wet/(raw+1e-16)),0,1);
-        double desired=.006+.17*retained*retained*(1-.9*noise);
-        blend+=(desired-blend)*.12;
+        // Prevent a loud transient from leaking through the dry path when
+        // the denoiser has already removed it. Release the mix quickly.
+        double desired=.17*retained*retained*(1-.9*noise)*SpeechContext::ramp(prob,.08,.72);
+        const Observation &a=timeline.obs[t];
+        double risk=fmax(a.impulse,a.texture*(1-retained));
+        double masked=1-Timeline::ramp(a.level-a.floorDb,3,15);
+        desired*=1-.94*fmax(risk,masked*(1-a.pitchMatch));
+        blend+=(desired-blend)*(desired<blend?.75:.12);
+        double mix=fmin(blend,.18*retained);
         double e=0,p=0;
         for(int j=0;j<N;j++){
             double v=y[j]/32768.;
-            v+=(dry[t%3][j]-v)*blend;
+            v+=(dry[t%3][j]-v)*mix;
             if(!isfinite(v))return fail("Denoising failed.");
             y[j]=v;e+=v*v;p=fmax(p,fabs(v));
         }
@@ -156,10 +168,14 @@ int main(int argc,char**argv){
     double makeup=confident?bound(-19-reference,-25,38-db(pre)):fmin(0.,-db(pre));
     // Allow up to 3 dB for low-level material (mono-to-stereo conversion loss).
     if(preserve)makeup=-db(pre)+bound(-26-level,0,3.01);
+    SpeechContext context;
+    report(76);
+    if(confident)context.analyze(frames,count,timeline);
+    if(context.usable)timeline.refine(frames,count);
     Adaptive adaptive;
     double gate=1,lev=0,prev=0;
     for(int i=0;i<count;i++){
-        report(77+13*i/count);
+        report(77+10*i/count);
         if(fread(x,4,N,stage)!=N)return fail("Temporary read failed.");
         n=i==count-1?int(total-(long long)i*N):N;
         if(preserve){
@@ -186,12 +202,15 @@ int main(int argc,char**argv){
         gate+=(target-gate)*(target>gate?.50:.060);
         double correction=confident&&speech>.45?bound((reference+4-db(local))*.55,-9,10):0;
         lev+=(correction-lev)*(correction<lev?.24:.043);
-        double gain=gate*amp(makeup+lev+action);
+        double protect=context.attenuation(frames,i,count,db(pre)+makeup+6.);
+        double support=context.usable?frames[i].support:1.;
+        double gain=gate*amp(makeup+lev*support+action+protect);
         if(!i)prev=gain;
         for(int j=0;j<n;j++){
             double v=x[j]*(prev+(gain-prev)*(j+1)/N);
             x[j]=v;
         }
+        if(context.usable)timeline.repair(x,i,count);
         master.measure(frames[i],x,n);
         prev=gain;
         if(fwrite(x,4,n,out)!=(size_t)n)return fail("Output disk full.");
@@ -200,14 +219,14 @@ int main(int argc,char**argv){
     double sum=0,best=0;
     int start=0;
     for(int i=0;i<count;i++){
-        sum+=frames[i].prob;
-        if(i>=1500)sum-=frames[i-1500].prob;
+        sum+=frames[i].prob*(context.usable?frames[i].support:1);
+        if(i>=1500)sum-=frames[i-1500].prob*(context.usable?frames[i-1500].support:1);
         if(i>=1499&&sum>best){best=sum;start=i-1499;}
     }
     fclose(in);remove("input.raw");
     fclose(stage);remove("clean.raw");
     if(fclose(out))return fail("Output disk full.");
-    if(!master.finish(frames,count,total,confident,db(pre)+makeup))return fail("Cannot master WAV. Check temporary disk space.");
+    if(!master.finish(frames,count,total,confident,db(pre)+makeup,timeline,context.usable))return fail("Cannot master WAV. Check temporary disk space.");
     free(master.meter.energy);free(frames);remove("mix.raw");
-    printf("STATS %d %.1f %.1f %.1f %d %d %d %.3f %.2f %.2f %d\n",level,db(pre),makeup,db(master.highest),confident?voice.count:0,start,spatial,noise,master.measured,master.correction,int(preserve));
+    printf("STATS %d %.1f %.1f %.1f %d %d %d %.3f %.2f %.2f %d %.2f %.2f %d\n",level,db(pre),makeup,db(master.highest),confident?voice.count:0,start,spatial,noise,master.measured,master.correction,int(preserve),master.finalLU,db(master.finalPeak),timeline.impulses);
 }

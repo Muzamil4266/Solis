@@ -69,6 +69,28 @@ struct TruePeak {
     }
 };
 struct Master {
+    // Inspect the provisional mix before applying the final gain. Only cap
+    // isolated events separated from speech and lacking reliable periodicity.
+    // The envelope includes lookahead and a gradual release across frames.
+    void review(Frame *f,int count,const Timeline &timeline,double gainDb){
+        double env=0;
+        for(int i=0;i<count;i++){
+            const Observation &a=timeline.obs[i];
+            double risk=fmax(a.texture,fmax(a.impulse,1-SpeechContext::ramp(f[i].retained,.06,.44)));
+            double away=1-SpeechContext::ramp(f[i].support,0,.45);
+            double weight=risk*away*(1-a.pitchMatch)*(1-SpeechContext::ramp(f[i].period,.52,.80));
+            double excess=bound(db(f[i].peak)+gainDb+65,0,16);
+            double target=weight*excess;
+            env=fmax(target,env*.89);
+            f[i].cut=env;
+        }
+        env=0;
+        for(int i=count-1;i>=0;i--){
+            env=fmax(f[i].cut,env*.78);
+            f[i].cut=env;
+        }
+    }
+    double finalLU=-140,finalPeak=0;
     TruePeak detector;
     Loudness meter;
     double correction=0,measured=-140,highest=0;
@@ -76,39 +98,67 @@ struct Master {
         meter.add(x,n);
         frame.peak=detector.scan(x,n);
     }
-    bool finish(Frame* frames,int count,long long total,bool voice,double base){
+    bool finish(Frame* frames,int count,long long total,bool voice,double base,const Timeline &timeline,bool contextual){
         float x[N]={};
         frames[count-1].peak=fmax(frames[count-1].peak,detector.scan(x,16));
         measured=meter.integrated();
         if(voice&&measured>-70)correction=bound(-16-measured,-18,fmin(18,56-base));
         double gain=amp(correction),limit=amp(-1.35);
-        // Backward attack then forward release. Hold below the local peak ceiling
-        // on both ends of each interpolated gain ramp.
-        double env=gain;
-        for(int i=count-1;i>=0;i--){
-            double pk=frames[i].peak;
-            if(i+1<count)pk=fmax(pk,frames[i+1].peak);
-            if(i+2<count)pk=fmax(pk,frames[i+2].peak);
-            if(i>0)pk=fmax(pk,frames[i-1].peak);
-            env=fmin(limit/(pk+1e-12),env+.45*(gain-env));
-            frames[i].level=env;
-        }
-        FILE *src=fopen("mix.raw","rb"),*out=fopen("output.raw","wb");
-        if(!src||!out)return false;
-        double last=frames[0].level;
-        for(int i=0;i<count;i++){
-            report(90+4*i/count);
-            int n=i==count-1?int(total-(long long)i*N):N;
-            if(fread(x,4,n,src)!=(size_t)n)return false;
-            double g=fmin(frames[i].level,last+.075*(gain-last));
-            for(int j=0;j<n;j++){
-                x[j]*=last+(g-last)*(j+1)/N;
-                highest=fmax(highest,fabs(x[j]));
+        if(contextual)review(frames,count,timeline,correction);
+        // Re-render from the premaster, never from a previously limited result.
+        for(int pass=0;pass<2;pass++){
+            Loudness check;
+            check.energy=meter.energy;
+            TruePeak oversample;
+            highest=finalPeak=0;
+            // Backward attack then forward release. Hold below the local peak ceiling
+            // on both ends of each interpolated gain ramp.
+            double env=gain;
+            for(int i=count-1;i>=0;i--){
+                double pk=frames[i].peak;
+                if(i+1<count)pk=fmax(pk,frames[i+1].peak);
+                if(i+2<count)pk=fmax(pk,frames[i+2].peak);
+                if(i>0)pk=fmax(pk,frames[i-1].peak);
+                env=fmin(limit/(pk+1e-12),env+.45*(gain-env));
+                frames[i].level=env;
             }
-            last=g;
-            if(fwrite(x,4,n,out)!=(size_t)n)return false;
+            FILE *src=fopen("mix.raw","rb"),*out=fopen("output.raw","wb");
+            if(!src||!out)return false;
+            double last=frames[0].level;
+            for(int i=0;i<count;i++){
+                report(87+pass*3+3*i/count);
+                int n=i==count-1?int(total-(long long)i*N):N;
+                if(fread(x,4,n,src)!=(size_t)n)return false;
+                double g=fmin(frames[i].level,last+.075*(gain-last));
+                double from=contextual?amp(-frames[i?i-1:0].cut):1;
+                double to=contextual?amp(-frames[i].cut):1;
+                for(int j=0;j<n;j++){
+                    double t=double(j+1)/N;
+                    x[j]*=(last+(g-last)*t)*(from+(to-from)*t);
+                    highest=fmax(highest,fabs(x[j]));
+                }
+                check.add(x,n);
+                finalPeak=fmax(finalPeak,oversample.scan(x,n));
+                last=g;
+                if(fwrite(x,4,n,out)!=(size_t)n)return false;
+            }
+            fclose(src);
+            if(fclose(out))return false;
+            memset(x,0,sizeof x);
+            finalPeak=fmax(finalPeak,oversample.scan(x,16));
+            finalLU=check.integrated();
+            if(!isfinite(finalPeak)||!isfinite(finalLU))return false;
+            if(pass==1)break;
+            bool excess=finalPeak>amp(-1.1);
+            double error=-16-finalLU;
+            if(!excess&&(!voice||finalLU<=-70||fabs(error)<.35))break;
+            if(excess)limit*=amp(-1.5)/finalPeak;
+            else{
+                double next=bound(correction+bound(error,-1.,1.),-18,fmin(18,56-base));
+                if(fabs(next-correction)<.01)break;
+                correction=next;gain=amp(correction);
+            }
         }
-        fclose(src);
-        return fclose(out)==0;
+        return finalPeak<=amp(-1.0);
     }
 };
