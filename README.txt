@@ -1,4 +1,4 @@
-Solis 1.2  |  Windows x64  |  Voice cleanup
+Solis 1.3  |  Windows x64  |  Voice cleanup
 
 GET STARTED
 Extract the entire ZIP into a writable folder. Keep all files together.
@@ -48,18 +48,22 @@ or switch languages mid-recording. Performance can vary with the voice,
 pronunciation, recording conditions and sounds represented during training.
 
 HOW IT WORKS
-Python manages Tk, files and subprocesses. Native FFmpeg handles decoding,
-resampling and encoding. C++ performs automatic stereo analysis, a
-95th-percentile short-frame RMS measurement, reverse high-pass filtering,
-peak-aware input gain, RNNoise inference, delay compensation, speech-aware
-attenuation with lookahead and hold, gain riding and sample peak limiting.
-The 95th percentile includes noise and is not a LUFS reading. The leveling
-reference is -19 dBFS for the 65th percentile of likely speech frames.
-Solis estimates background levels from the spread of frame energies and
-adjusts suppression using this estimate and the energy retained by RNNoise.
-A stereo FFT mask is applied only for similar channel levels and moderate
-positive correlation. This is a heuristic and can affect off-center voices.
-Very weak speech detection withholds automatic boost. There is no GPU requirement.
+The C++ engine measures stereo width, level, periodicity, fast transients
+and neural suppression in short windows. Likely rumble, handling noise and
+breath sounds receive additional attenuation. A presence filter and a
+de-esser act on selected frames. Speech confidence controls gain and the
+transition into pauses. These decisions are estimates and can be wrong.
+When very little speech is detected but the level varies substantially,
+Solis keeps a lightly filtered signal instead of heavily denoising it.
+This can leave background noise. With steady noise and little evidence
+of speech, automatic speech normalization stays off.
+
+The output target is -16 LUFS integrated for detected speech recordings.
+A gated K-weighted meter analyzes the cleaned mono track before limiting.
+A four-times oversampled peak estimate with lookahead targets -1.35 dBTP.
+Gain limits, short clips and peak protection can affect final loudness.
+The user interface, preview and save workflow remain unchanged.
+No extra models, GPU or pip dependencies are required for the update.
 
 LIMITS
 Solis cannot identify a specific speaker. Other voices, singing, music,
@@ -73,6 +77,10 @@ The bundled 8.465-second test uses Flite speech with white noise and
 60 Hz hum. The self-test checks the cleaned output, preview durations,
 full-length sample decoding,
 save operation and protection against overwriting an existing file.
+Additional Linux tests covered quiet speech, silence, noise, synthetic
+wind, a modulated noise proxy for whispers, two speech levels, a tone,
+very short clips and 12 file formats. These do not establish intelligibility
+on real whispered speech or reliable separation from music.
 No physical microphone comparison or multilingual benchmark was performed.
 Testing used Linux builds of the same C++ source and RNNoise package.
 The Windows worker was cross-compiled and its imports inspected. Windows

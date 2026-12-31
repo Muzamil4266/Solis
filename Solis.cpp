@@ -26,7 +26,9 @@ struct Meter{
         return -140;
     }
 };
-struct Frame{float level,peak,prob;};
+struct Frame{float level,peak,prob,period,retained,brightness,raw,crest;};
+#include "Master.h"
+#include "Features.h"
 int fail(const char* s){fprintf(stderr,"%s\n",s);return 1;}
 void report(int pct){static int last=-1;if(last!=pct){printf("%d\n",pct);fflush(stdout);last=pct;}}
 int main(int argc,char**argv){
@@ -99,9 +101,10 @@ int main(int argc,char**argv){
     free(buf);
     if(fflush(in))return fail("Scratch flush failed.");
     rewind(in);
+    Features features;
     double blend=.04;
     for(int i=0;i<count+2;i++){
-        report(30+50*i/(count+2));
+        report(30+47*i/(count+2));
         memset(x,0,sizeof x);
         if(i<count && fread(x,4,N,in)!=(size_t)(i==count-1?total-(long long)i*N:N))return fail("Read error.");
         for(int j=0;j<N;j++){
@@ -127,44 +130,69 @@ int main(int argc,char**argv){
             y[j]=v;e+=v*v;p=fmax(p,fabs(v));
         }
         double rms=sqrt(e/N);
-        frames[t]={(float)rms,(float)p,(float)prob};
+        frames[t].level=rms;frames[t].peak=p;frames[t].prob=prob;
+        features.analyze(frames[t],dry[t%3],retained);
         if(prob>.55&&rms>1e-5)voice.add(rms);
         if(fwrite(y,4,N,stage)!=N)return fail("Temporary disk full.");
     }
-    destroy(state);fclose(in);
+    destroy(state);rewind(in);
     if(fflush(stage))return fail("Temporary disk full.");
     rewind(stage);
-    FILE *out=fopen("output.raw","wb");
+#ifdef SOLIS_DIAGNOSTICS
+    FILE *log=fopen("frames.bin","wb");
+    fwrite(frames,sizeof(Frame),count,log);fclose(log);
+#endif
+    Master master;
+    master.meter.energy=(double*)calloc(count/10+1,sizeof(double));
+    if(!master.meter.energy)return fail("Insufficient memory.");
+    FILE *out=fopen("mix.raw","wb");
     if(!out)return fail("Cannot write output.");
-    bool confident=voice.count>=10;
+    bool confident=voice.count>=10 && (count<1000 || voice.count>=count/200);
+    // Without reliable speech, a strongly modulated source may be whispered
+    // or otherwise missed. Preserve the high-passed dry recording in this case.
+    // Do not normalize unknown material to the speech target.
+    bool preserve=!confident && (level-input.percentile(.35)>=10 || count<40);
     double reference=voice.percentile(.65);
     double makeup=confident?bound(-19-reference,-25,38-db(pre)):fmin(0.,-db(pre));
-    double gate=1,lev=0,lim=1,prev=0,maxOut=0;
+    // Allow up to 3 dB for low-level material (mono-to-stereo conversion loss).
+    if(preserve)makeup=-db(pre)+bound(-26-level,0,3.01);
+    Adaptive adaptive;
+    double gate=1,lev=0,prev=0;
     for(int i=0;i<count;i++){
-        report(80+14*i/count);
+        report(77+13*i/count);
         if(fread(x,4,N,stage)!=N)return fail("Temporary read failed.");
-        double speech=0,local=0,future=0;
+        n=i==count-1?int(total-(long long)i*N):N;
+        if(preserve){
+            memset(x,0,sizeof x);
+            if(fread(x,4,n,in)!=(size_t)n)return fail("Cannot read protected audio.");
+            for(int j=0;j<n;j++)x[j]*=pre;
+        }
+        double speech=0,local=0;
         // Look ahead for quiet onsets and hold open across syllables.
         for(int j=i-20;j<=i+10;j++)if(j>=0&&j<count){
             speech=fmax(speech,frames[j].prob);
             local=fmax(local,frames[j].level);
-            if(j>=i&&j<=i+2)future=fmax(future,frames[j].peak);
+
         }
-        double floorDb=-8-24*noise;
+        double action=confident?adaptive.analyze(frames,i,count,reference,speech):0;
+        if(confident)adaptive.tone(x,frames[i],reference,speech);
+        double floorDb=-9-23*noise;
+        // Extend the hold for quiet periodic syllables with partial model support.
+        double soft=Adaptive::ramp(frames[i].period,.68,.9)*
+                    Adaptive::ramp(frames[i].retained,.24,.78)*
+                    Adaptive::ramp(frames[i].prob,.06,.32);
+        speech=fmax(speech,.55*soft);
         double target=confident?amp(floorDb*(1-bound((speech-.06)/.49,0,1))):1;
-        gate+=(target-gate)*(target>gate?.55:.075);
-        double correction=confident&&speech>.45?bound((reference+4-db(local))*.48,-9,7):0;
-        lev+=(correction-lev)*(correction<lev?.2:.03);
-        double gain=gate*amp(makeup+lev);
-        double cap=fmin(1.,.88/(future*gain+1e-10));
-        lim=fmin(cap,lim+.04*(cap-lim));
-        gain*=lim;
+        gate+=(target-gate)*(target>gate?.50:.060);
+        double correction=confident&&speech>.45?bound((reference+4-db(local))*.55,-9,10):0;
+        lev+=(correction-lev)*(correction<lev?.24:.043);
+        double gain=gate*amp(makeup+lev+action);
         if(!i)prev=gain;
-        n=i==count-1?int(total-(long long)i*N):N;
         for(int j=0;j<n;j++){
             double v=x[j]*(prev+(gain-prev)*(j+1)/N);
-            x[j]=bound(v,-.89,.89);maxOut=fmax(maxOut,fabs(x[j]));
+            x[j]=v;
         }
+        master.measure(frames[i],x,n);
         prev=gain;
         if(fwrite(x,4,n,out)!=(size_t)n)return fail("Output disk full.");
     }
@@ -176,7 +204,10 @@ int main(int argc,char**argv){
         if(i>=1500)sum-=frames[i-1500].prob;
         if(i>=1499&&sum>best){best=sum;start=i-1499;}
     }
-    free(frames);fclose(stage);
+    fclose(in);remove("input.raw");
+    fclose(stage);remove("clean.raw");
     if(fclose(out))return fail("Output disk full.");
-    printf("STATS %d %.1f %.1f %.1f %d %d %d %.3f\n",level,db(pre),makeup,db(maxOut),voice.count,start,spatial,noise);
+    if(!master.finish(frames,count,total,confident,db(pre)+makeup))return fail("Cannot master WAV. Check temporary disk space.");
+    free(master.meter.energy);free(frames);remove("mix.raw");
+    printf("STATS %d %.1f %.1f %.1f %d %d %d %.3f %.2f %.2f %d\n",level,db(pre),makeup,db(master.highest),confident?voice.count:0,start,spatial,noise,master.measured,master.correction,int(preserve));
 }

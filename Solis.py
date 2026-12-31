@@ -140,7 +140,7 @@ def save_copy(source, target):
 class Solis:
     def __init__(self,root):
         self.root=root
-        root.title('Solis')
+        root.title('Solis 1.3')
         bg,fg,gold='#101922','#edf4f7','#ffc776'
         root.configure(bg=bg,padx=26,pady=22)
         root.resizable(False,False)
@@ -280,8 +280,9 @@ class Solis:
                 self.progress(data)
                 self.status.set('Reading your recording…' if data<13 else
                                 'Analyzing channels and levels…' if data<30 else
-                                'Cleaning speech…' if data<80 else
-                                'Balancing voice levels…' if data<94 else
+                                'Cleaning speech…' if data<77 else
+                                'Balancing voice levels…' if data<90 else
+                                'Adjusting loudness and limiting peaks…' if data<94 else
                                 'Preparing WAV and playback…')
             else:
                 self.busy=False
@@ -291,7 +292,8 @@ class Solis:
                     self.ready=True
                     self.progress(100)
                     self.status.set('Ready. Play the full recording or save your WAV.'
-                                    if data[4]>=10 else 'Little speech detected. Boost withheld. Listen before saving.')
+                                    if data[4]>=10 else ('Speech uncertain. Used light filtering to preserve quiet sounds.'
+                                    if data[10] else 'Little speech detected. Boost withheld. Listen before saving.'))
                 elif kind=='save':
                     self.status.set('Saved. Your original recording is unchanged.')
                 else:
