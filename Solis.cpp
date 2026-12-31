@@ -33,7 +33,9 @@ struct Frame{float level,peak,prob,period,retained,brightness,raw,crest,support,
 #include "Features.h"
 int fail(const char* s){fprintf(stderr,"%s\n",s);return 1;}
 void report(int pct){static int last=-1;if(last!=pct){printf("%d\n",pct);fflush(stdout);last=pct;}}
+#include "VoicePolish.h"
 int main(int argc,char**argv){
+    if(argc==2&&!strcmp(argv[1],"--smooth"))return polish();
     if(argc==2&&!strcmp(argv[1],"--play"))return playFile(false);
     if(argc==2&&!strcmp(argv[1],"--check-wav"))return playFile(true);
     if(argc!=2||strcmp(argv[1],"--auto"))return fail("Open Start Solis.bat instead.");

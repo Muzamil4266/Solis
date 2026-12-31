@@ -61,4 +61,18 @@ with tempfile.TemporaryDirectory() as folder:
     print('RMS dBFS for speech, handling and quiet speech',round(normal,1),round(disturbance,1),round(quiet,1))
     if quiet<normal-25 or normal<-35 or disturbance>quiet-15:
         raise RuntimeError('Check handling suppression and soft speech retention.')
-print('Solis passed the handling and quiet speech test.')
+    print('Solis passed the handling and quiet speech test.')
+
+# Test optional smoothing in its own playback directory. The default
+# recording must survive smoothing and saving untouched.
+    original=root/'Solis.wav'
+    original_bytes=original.read_bytes()
+    polished=root/'smooth'/'Solis.wav'
+    polished.parent.mkdir()
+    result=render(original,polished,queue.Queue(),threading.Event(),smooth_start=0)
+    assert result[0]>0 and abs(result[1]-result[2])<=1 and result[3]<=-1
+    assert int(subprocess.check_output([str(ENGINE),'--check-wav'],cwd=polished.parent))==len(data)
+    assert original.read_bytes()==original_bytes and polished.read_bytes()!=original_bytes
+    save_copy(polished,root/'polished-export.wav')
+    assert (root/'polished-export.wav').read_bytes()==polished.read_bytes()
+print('Solis passed Voice Smoothing, loudness, duration and cache tests.')

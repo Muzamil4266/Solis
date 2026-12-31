@@ -1,9 +1,9 @@
-Solis 1.5  |  Windows x64  |  Voice cleanup
+Solis 1.6.1  |  Windows x64  |  Voice cleanup
 
-UPDATING FROM 1.3 OR 1.4
-Close Solis before extracting the files. Keep Timeline.h and SpeechContext.h alongside
-Solis.cpp for rebuilds. Install all files together, including the updated
-Solis.exe and Solis.py. No additional packages or models are needed.
+UPDATING FROM EARLIER VERSIONS
+Close Solis before extracting the files. Keep all C++ headers alongside
+Solis.cpp for rebuilds. If 1.6 is installed, replace only Solis.py for this update.
+For older versions, install the whole folder. No additional packages or models are needed.
 
 GET STARTED
 Extract the entire ZIP into a writable folder. Keep all files together.
@@ -18,15 +18,47 @@ the Microsoft Visual C++ 2015–2022 x64 redistributable if needed.
 Run Check Solis.bat to verify the engine locally against the bundled sample.
 The program is unsigned. Source code is included.
 
+WORKSPACE
+Solis starts maximized on Windows. Use the standard window controls to
+restore or resize it. Press F11 for full screen and Esc to leave full screen.
+The waveform samples the selected output for a quick overview. Its playback
+cursor estimates elapsed time during full playback.
+
+Clear Workspace stops playback, cancels any active cleanup or smoothing,
+and discards unsaved results and temporary previews. Original files and
+saved exports are preserved. Clearing is disabled while saving.
+Click Open recording to start again. Voice Smoothing starts OFF.
+
 WORKFLOW
 1. Choose your recording in the file picker that opens on launch. If you
    cancel, use Open recording to bring it back.
 2. Watch the bar and percentage. Progress is estimated by processing stage
    and sample position. Files with unknown durations may pause during import.
-3. At 100%, click Play audio to hear the whole cleaned recording. Stop ends
-   playback. You can save without listening first.
+3. At 100%, Play audio plays the cleaned recording. Voice Smoothing is
+   optional and starts OFF for every new recording. Switching stops playback.
+   Press Play audio or After again to hear the selected version.
 4. Click Save WAV. The Windows Save As dialog lets you pick any writable
    folder and a new filename. Existing files are protected.
+
+VOICE SMOOTHING
+OFF uses the original 1.5 cleanup. ON runs an additional C++ processing
+stage only on the first use for this recording. Solis analyzes the cached
+clean WAV, then adjusts the tone based on the measured energy in nine
+frequency regions. It can add body, soften strong resonances, reduce
+sibilance and gently control peaks in individual bands. There is no pitch
+shifting, resynthesis, gender setting or extra model. The effect varies
+and may be subtle. It cannot remove all natural rasp or repair vocal damage.
+
+The same speaker and timing are retained by design. The profile describes
+the recording as a whole and does not distinguish multiple speakers.
+The engine checks estimated loudness and peaks against the clean master.
+With insufficient speech the toggle is unavailable or returns to OFF.
+Cancel during smoothing preserves the clean result. The original input is
+always unchanged. Switching again uses cached WAVs until you open another
+file or close Solis. Before always plays the original excerpt. After, Play
+audio and Save WAV follow the toggle. Use different filenames to keep both.
+Allow roughly 3.3 GB free on the temporary drive per hour for smoothing,
+in addition to the clean WAV. The temporary files are deleted at exit.
 
 Optional listening
 Before and After play the same automatically selected passage of up to
@@ -67,7 +99,8 @@ quality and cannot verify every word or guarantee a silent background.
 
 The original 21.408-second phone test and a longer narration were used for
 development. Private recordings are excluded from this distribution.
-The bundled self-test now checks measured output loudness and peak level.
+The bundled self-test checks loudness, peaks, smoothing, playback file
+length, exports and preservation of the clean version.
 
 CHANGES IN 1.4
 Solis scans the whole recording for sustained speech using pitch regularity,

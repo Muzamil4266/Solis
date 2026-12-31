@@ -98,11 +98,11 @@ struct Master {
         meter.add(x,n);
         frame.peak=detector.scan(x,n);
     }
-    bool finish(Frame* frames,int count,long long total,bool voice,double base,const Timeline &timeline,bool contextual){
+    bool finish(Frame* frames,int count,long long total,bool voice,double base,const Timeline &timeline,bool contextual,double goal=-16.){
         float x[N]={};
         frames[count-1].peak=fmax(frames[count-1].peak,detector.scan(x,16));
         measured=meter.integrated();
-        if(voice&&measured>-70)correction=bound(-16-measured,-18,fmin(18,56-base));
+        if(voice&&measured>-70)correction=bound(goal-measured,-18,fmin(18,56-base));
         double gain=amp(correction),limit=amp(-1.35);
         if(contextual)review(frames,count,timeline,correction);
         // Re-render from the premaster, never from a previously limited result.
@@ -150,7 +150,7 @@ struct Master {
             if(!isfinite(finalPeak)||!isfinite(finalLU))return false;
             if(pass==1)break;
             bool excess=finalPeak>amp(-1.1);
-            double error=-16-finalLU;
+            double error=goal-finalLU;
             if(!excess&&(!voice||finalLU<=-70||fabs(error)<.35))break;
             if(excess)limit*=amp(-1.5)/finalPeak;
             else{
