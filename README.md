@@ -124,6 +124,6 @@ Run `Check Solis.bat` after rebuilding.
 
 ## License and credits
 
-Solis is released under the [MIT License](LICENSE). Copyright © 2026 Muzamil.
+Solis is released under the All rights reserved(LICENSE). Copyright © 2026 Muzamil.
 
 The bundled `rnnoise.dll` comes from [PyRNNoise 0.4.6](https://pypi.org/project/pyrnnoise/0.4.6/). See the [RNNoise notice](RNNoise-COPYING.txt) and [PyRNNoise license](PyRNNoise-LICENSE.txt). [FFmpeg](https://ffmpeg.org/) handles decoding and WAV encoding as an external dependency.
