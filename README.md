@@ -1,14 +1,14 @@
 # Solis 1.6.1 | Batch
 
 This Windows x64 package combines the Solis 1.6.1 audio engine from
-commit 5da87cfc5804ddbb858dd4a22063fcfebabb3e92 with the Solis 1.9 interface.
+commit 5da87cfc5804ddbb858dd4a22063fcfebabb3e92 with the Solis 1.9 layout rebuilt in CustomTkinter.
 Cleanup, smoothing, playback and the RNNoise library come from 1.6.1.
 
 ## Installation
 
 Extract this entire folder to a new location. Keep your existing installation
 separate. Run Check Solis.bat, then Start Solis.bat. Python 3.10 or newer with
-Tk and FFmpeg are required. See README.txt for first-time setup.
+Tk, CustomTkinter, Pillow and FFmpeg are required. The Windows launchers install missing Python UI dependencies for your account on first use. This step needs internet access. See README.txt for first-time setup.
 
 ## Batch processing
 

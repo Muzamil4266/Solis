@@ -11,7 +11,8 @@ import threading
 import queue
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import filedialog, messagebox
+import customtkinter as ctk
 
 HOME = Path(__file__).resolve().parent
 WIN = os.name == 'nt'
@@ -273,7 +274,7 @@ class Solis:
         self.root=root
         root.title('Solis 1.6.1 | Batch')
         bg,fg,gold='#101922','#edf4f7','#ffc776'
-        root.configure(bg=bg,padx=22,pady=12)
+        root.configure(fg_color=bg,padx=22,pady=12)
         root.resizable(True,True)
         sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
         root.geometry(f'{min(1060,int(sw*.88))}x{min(700,int(sh*.81))}')
@@ -311,19 +312,21 @@ class Solis:
         panel='#172632'
         muted='#a7bdcc'
         def row(parent=root,color=bg):
-            f=tk.Frame(parent,bg=color)
-            f.pack(fill='x',pady=5)
+            f=ctk.CTkFrame(parent,fg_color=color,corner_radius=0,height=1)
+            f.pack(fill='x',pady=5,padx=18 if parent is not root else 0)
             return f
         def label(f,text,size=11,color=fg,side='left',**extra):
-            w=tk.Label(f,text=text,bg=f.cget('bg'),fg=color,font=('Segoe UI',size),
-                       anchor='w',justify='left',**extra)
+            font=ctk.CTkFont('Segoe UI',round(size*1.33),weight='bold' if size>=13 else 'normal')
+            w=ctk.CTkLabel(f,text=text,text_color=color,font=font,height=24,
+                           anchor='w',justify='left',**extra)
             w.pack(side=side)
             return w
         def button(f,name,command,primary=False,side='left'):
-            w=tk.Button(f,text=name,command=command,bg=gold if primary else '#293f50',
-                        fg=bg if primary else fg,activebackground='#ffda99',activeforeground=bg,
-                        disabledforeground='#8496a2',relief='flat',borderwidth=0,
-                        padx=14,pady=9,font=('Segoe UI',10,'bold'),cursor='hand2')
+            w=ctk.CTkButton(f,text=name,command=command,fg_color=gold if primary else '#293f50',
+                            text_color=bg if primary else fg,hover_color='#ffda99' if primary else '#37576d',
+                            text_color_disabled='#47515b' if primary else '#93aabb',
+                            width=82,height=38,corner_radius=9,border_spacing=10,
+                            font=ctk.CTkFont('Segoe UI',13,weight='bold'))
             w.pack(side=side,padx=(0,8))
             return w
         f=row()
@@ -331,19 +334,23 @@ class Solis:
         label(f,'     VOICE CLEANUP',10,muted)
         self.clear_button=button(f,'Clear Workspace',self.clear_workspace,side='right')
         self.open=button(f,'Open recordings',self.choose,True,side='right')
-        card=tk.Frame(root,bg=panel,padx=18,pady=10)
+        card=ctk.CTkFrame(root,fg_color=panel,corner_radius=14,border_width=1,border_color='#294152')
         card.pack(fill='both',expand=True,pady=8)
         f=row(card,panel)
-        self.file_label=label(f,'',13,textvariable=self.name)
+        f.pack_configure(pady=(14,5))
         self.track=label(f,'',10,muted,side='right')
-        self.canvas=tk.Canvas(card,height=80,bg=panel,highlightthickness=0,borderwidth=0)
-        self.canvas.pack(fill='both',expand=True,pady=6)
+        self.file_label=label(f,'',13,textvariable=self.name)
+        self.canvas=ctk.CTkCanvas(card,height=80,bg=panel,highlightthickness=0,borderwidth=0)
+        self.canvas.pack(fill='both',expand=True,pady=6,padx=18)
         self.canvas.bind('<Configure>',self.draw)
         f=row(card,panel)
-        self.bar=ttk.Progressbar(f,length=100,maximum=100)
+        self.bar=ctk.CTkProgressBar(f,width=100,height=9,corner_radius=5,
+                                    fg_color='#2a4252',progress_color='#61cec2')
+        self.bar.set(0)
         self.bar.pack(side='left',fill='x',expand=True,padx=(0,12))
-        label(f,'',11,gold,textvariable=self.percent,width=5)
+        label(f,'',11,gold,textvariable=self.percent,width=50)
         f=row(card,panel)
+        f.pack_configure(pady=(5,14))
         self.abort=button(f,'Cancel',self.cancel.set,side='right')
         self.info=label(f,'',10,'#c1d4df',textvariable=self.status)
         self.actions=row()
@@ -372,27 +379,27 @@ class Solis:
         self.root.attributes('-fullscreen',not self.root.attributes('-fullscreen'))
 
     def update(self):
-        self.open.config(state='disabled' if self.busy else 'normal')
-        self.abort.config(state='normal' if self.busy in ('clean','smooth','batch_clean','batch_smooth') and not self.clearing else 'disabled')
+        self.open.configure(state='disabled' if self.busy else 'normal')
+        self.abort.configure(state='normal' if self.busy in ('clean','smooth','batch_clean','batch_smooth') and not self.clearing else 'disabled')
+        self.clear_button.configure(state='normal' if self.source and not self.clearing
+                                 and self.busy not in ('save','batch_save') else 'disabled')
         if self.batch:
             state='normal' if self.ready and not self.busy else 'disabled'
-            self.batch_save_button.config(state=state)
-            self.batch_toggle.config(state=state,text='Voice Smoothing   •   '+('ON' if self.batch_smoothed else 'OFF'),
-                                     bg='#236965' if self.batch_smoothed else '#243646')
-            self.track.config(text=('SMOOTHED' if self.batch_smoothed else 'CLEANED') if self.ready else '')
+            self.batch_save_button.configure(state=state)
+            self.batch_toggle.configure(state=state,text='Voice Smoothing   •   '+('ON' if self.batch_smoothed else 'OFF'),
+                                     fg_color='#236965' if self.batch_smoothed else '#243646')
+            self.track.configure(text=('SMOOTHED' if self.batch_smoothed else 'CLEANED') if self.ready else '')
             self.draw()
             return
         enabled=self.result==self.polished
-        self.toggle.config(text=('Voice Smoothing   •   Working…' if self.busy=='smooth' else
+        self.toggle.configure(text=('Voice Smoothing   •   Working…' if self.busy=='smooth' else
                                  'Voice Smoothing   •   ON' if enabled else 'Voice Smoothing   •   OFF'),
-                           bg='#236965' if enabled else '#243646',
+                           fg_color='#236965' if enabled else '#243646',
                            state='normal' if self.ready and self.can_smooth and not self.busy else 'disabled')
-        self.clear_button.config(state='normal' if self.source and not self.clearing
-                                 and self.busy not in ('save','batch_save') else 'disabled')
-        self.track.config(text=('SMOOTHED' if enabled else 'CLEANED') if self.ready else '')
+        self.track.configure(text=('SMOOTHED' if enabled else 'CLEANED') if self.ready else '')
         self.draw()
         for w in [self.save,self.full,self.stop]+self.players:
-            w.config(state='normal' if self.ready and not self.busy else 'disabled')
+            w.configure(state='normal' if self.ready and not self.busy else 'disabled')
 
     def draw(self,event=None):
         c=self.canvas
@@ -400,8 +407,12 @@ class Solis:
         if w<10 or h<10:
             return
         c.delete('all')
-        self.file_label.config(wraplength=max(140,w-155))
-        self.info.config(wraplength=max(140,w-120))
+        # Canvas dimensions are physical pixels. CTk wraps labels in logical pixels.
+        logical=round(w/ctk.ScalingTracker.get_widget_scaling(self.file_label))
+        for widget,reserve in ((self.file_label,155),(self.info,120)):
+            width=max(140,logical-reserve)
+            if widget.cget('wraplength')!=width:
+                widget.configure(wraplength=width)
         if self.batch:
             if self.busy:
                 line=self.batch_line or 'Preparing batch…'
@@ -502,7 +513,7 @@ class Solis:
         self.update()
 
     def progress(self,value):
-        self.bar['value']=value
+        self.bar.set(value/100)
         self.percent.set(f'{value}%')
 
     def play(self,title='Stop'):
@@ -746,12 +757,7 @@ class Solis:
 
 
 if __name__=='__main__':
-    if WIN:
-        import ctypes
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except (AttributeError,OSError):
-            pass
-    root=tk.Tk()
+    ctk.set_appearance_mode('dark')
+    root=ctk.CTk()
     app=Solis(root)
     root.mainloop()

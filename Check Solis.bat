@@ -5,6 +5,10 @@ cd /d "%~dp0"
 set "PY=py -3"
 py -3 -c "import tkinter" >nul 2>&1 || set "PY=python"
 %PY% -c "import tkinter" >nul 2>&1 || goto missing
+%PY% -c "import customtkinter, PIL" >nul 2>&1 && goto decoder
+echo Installing CustomTkinter and Pillow for this Windows account...
+%PY% -m pip install --user customtkinter==5.2.2 Pillow || goto failed
+:decoder
 if exist ffmpeg.exe goto launch
 where ffmpeg.exe >nul 2>&1 && goto launch
 %PY% -c "import imageio_ffmpeg" >nul 2>&1 && goto launch
