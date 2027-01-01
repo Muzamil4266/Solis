@@ -59,7 +59,7 @@ def clock(seconds):
     return (f'{h}:' if h else '')+f'{m:02d}:{s:02d}'
 
 
-def render(source, dest, events, cancel, *, smooth_start=None, mode="multiple", preview=True):
+def render(source, dest, events, cancel, *, smooth_start=None, preview=True):
     with tempfile.TemporaryDirectory(prefix='Solis-', dir=dest.parent) as folder:
         work = Path(folder)
         def overview():
@@ -159,14 +159,7 @@ def render(source, dest, events, cancel, *, smooth_start=None, mode="multiple", 
             raise ValueError('Free up space on the temporary drive and try again.')
         events.put(('status','Analyzing channels and sound levels…'))
         events.put(('progress',13))
-        if mode not in ("single","multiple"):
-            raise ValueError("Choose a cleanup mode.")
-        if mode=="single":
-            try:
-                os.link(HOME/'speaker.onnx',work/'speaker.onnx')
-            except OSError:
-                shutil.copyfile(HOME/'speaker.onnx',work/'speaker.onnx')
-        stats=run([str(ENGINE),'--'+mode],True)
+        stats=run([str(ENGINE),'--auto'],True)
         if (work/'output.raw').stat().st_size!=size:
             raise RuntimeError('Audio length check failed.')
         events.put(('status','Preparing your recording…'))
@@ -220,7 +213,7 @@ class BatchProgress:
         self.put(('progress',0))
 
 
-def batch_render(inputs, folder, mode, events, cancel, cleaned=None):
+def batch_render(inputs, folder, events, cancel, cleaned=None):
     # Each file gets its own native process, profile and working directory.
     smooth = cleaned is not None
     results, errors, unchanged = [], [], []
@@ -233,7 +226,7 @@ def batch_render(inputs, folder, mode, events, cancel, cleaned=None):
         try:
             folder.mkdir(parents=True,exist_ok=True)
             stats = render(cleaned[i] if smooth else source,out,meter,cancel,
-                           smooth_start=0 if smooth else None,mode=mode,preview=False)
+                           smooth_start=0 if smooth else None,preview=False)
             if smooth and not stats[0]:
                 unchanged.append(source.name)
                 out = cleaned[i]
@@ -275,40 +268,10 @@ def batch_save(items, folder, smooth, events):
     return len(items)-len(errors),errors,folder
 
 
-def choose_mode(root):
-    root.title('Solis 1.7.1')
-    root.configure(bg='#101922')
-    sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
-    root.geometry(f'{min(sw,850)}x{min(sh-60,560)}')
-    try:
-        root.state('zoomed')
-    except tk.TclError:
-        pass
-    panel=tk.Frame(root,bg='#101922')
-    panel.pack(expand=True,fill='x',padx=24)
-    def enter(mode):
-        panel.destroy()
-        root.workspace=Solis(root,mode)
-    tk.Label(panel,text='Solis',font=('Segoe UI',32,'bold'),bg='#101922',fg='#ffc776').pack()
-    tk.Label(panel,text='Choose one mode for all selected recordings',font=('Segoe UI',14),
-             bg='#101922',fg='#edf4f7').pack(pady=(0,16))
-    for mode,desc in [('single','For solo narration and videos. Favors the person who speaks the most. Other voices may remain during overlap.'),
-                      ('multiple','For podcasts, interviews and conversations. Keeps all voices, including quieter speakers. Both modes reduce background noise.')]:
-        b=tk.Button(panel,text=mode.title()+' Speaker Cleanup',command=lambda m=mode:enter(m),
-                    bg='#263c4b',activebackground='#ffc776',activeforeground='#101922',
-                    fg='#edf4f7',font=('Segoe UI',14,'bold'),width=30,pady=10,
-                    relief='flat',cursor='hand2',highlightcolor='#ffc776')
-        b.pack(pady=(10,5))
-        b.bind('<Return>',lambda event,w=b:w.invoke())
-        tk.Label(panel,text=desc,wraplength=min(540,sw-80),justify='center',
-                 bg='#101922',fg='#bfd2dd',font=('Segoe UI',11)).pack(pady=(0,10))
-
-
 class Solis:
-    def __init__(self,root,mode):
-        self.mode=mode
+    def __init__(self,root):
         self.root=root
-        root.title('Solis 1.7.1')
+        root.title('Solis 1.6.1 | Batch')
         bg,fg,gold='#101922','#edf4f7','#ffc776'
         root.configure(bg=bg,padx=22,pady=12)
         root.resizable(True,True)
@@ -365,7 +328,7 @@ class Solis:
             return w
         f=row()
         label(f,'Solis',24,gold)
-        label(f,'     '+mode.title()+' Speaker',10,muted)
+        label(f,'     VOICE CLEANUP',10,muted)
         self.clear_button=button(f,'Clear Workspace',self.clear_workspace,side='right')
         self.open=button(f,'Open recordings',self.choose,True,side='right')
         card=tk.Frame(root,bg=panel,padx=18,pady=10)
@@ -593,10 +556,10 @@ class Solis:
         self.batch = paths
         self.source = paths[0]
         self.batch_layout(True)
-        self.name.set(f'{len(paths)} recordings   •   {self.mode.title()} Speaker Cleanup')
+        self.name.set(f'{len(paths)} recordings   •   Automatic cleanup')
         self.status.set('Preparing recordings…')
         self.launch('batch_clean',lambda:batch_render(
-            paths,self.batch_dir/'clean',self.mode,self.events,self.cancel))
+            paths,self.batch_dir/'clean',self.events,self.cancel))
 
     def smooth_all(self):
         if self.busy or not self.ready:
@@ -609,7 +572,7 @@ class Solis:
             sources,cleaned = zip(*self.clean_items)
             self.progress(0)
             self.launch('batch_smooth',lambda:batch_render(
-                sources,self.batch_dir/'smooth',self.mode,self.events,self.cancel,cleaned))
+                sources,self.batch_dir/'smooth',self.events,self.cancel,cleaned))
             return
         self.status.set('Save All will export the selected set.')
         self.update()
@@ -676,7 +639,7 @@ class Solis:
         self.source=paths[0]
         self.name.set(self.source.name)
         self.status.set('Opening recording…')
-        self.launch('clean',lambda:render(self.source,self.result,self.events,self.cancel,mode=self.mode))
+        self.launch('clean',lambda:render(self.source,self.result,self.events,self.cancel))
 
     def export(self):
         self.play()
@@ -728,10 +691,10 @@ class Solis:
                     continue
                 self.status.set('Reading your recording…' if data<13 else
                                 'Analyzing the full recording…' if data<33 else
-                                'Analyzing speech and noise…' if data<57 or (self.mode=='multiple' and data<76) else
-                                'Comparing voices across the recording…' if data<76 else
+                                'Analyzing speech and noise…' if data<76 else
                                 'Preparing cleanup…' if data<77 else
-                                'Balancing voice levels…' if data<87 else
+                                'Balancing voice levels…' if data<82 else
+                                'Checking speech and reducing wind…' if data<87 else
                                 'Checking loudness and peaks…' if data<94 else
                                 'Preparing WAV and playback…')
             else:
@@ -753,12 +716,6 @@ class Solis:
                     self.status.set('Ready. Play the full recording or save your WAV.'
                                     if data[4]>=10 else ('Speech uncertain. Used light filtering to preserve quiet sounds.'
                                     if data[10] else 'Little speech detected. Boost withheld. Listen before saving.'))
-                    if self.mode=='single' and data[4]>=10:
-                        turns=int(data[16])
-                        if turns:
-                            self.status.set(f'Ready. Reduced {turns} possible interruptions. Preview before saving.')
-                        else:
-                            self.status.set('Ready. No clear interruptions found. Check the result before saving.')
                 elif kind=='smooth':
                     self.progress(100)
                     if data[0]:
@@ -796,5 +753,5 @@ if __name__=='__main__':
         except (AttributeError,OSError):
             pass
     root=tk.Tk()
-    choose_mode(root)
+    app=Solis(root)
     root.mainloop()

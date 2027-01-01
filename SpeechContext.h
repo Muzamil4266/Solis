@@ -41,12 +41,12 @@ struct SpeechContext {
         int last=-1000;
         for(int i=0;i<count;i++){
             if(f[i].anchor)last=i;
-            f[i].support=1-ramp(i-last,15,38);
+            f[i].support=1-ramp(i-last,13,30);
         }
         last=count+1000;
         for(int i=count-1;i>=0;i--){
             if(f[i].anchor)last=i;
-            f[i].support=fmax(f[i].support,1-ramp(last-i,12,30));
+            f[i].support=fmax(f[i].support,1-ramp(last-i,11,25));
         }
         for(int i=0;i<count;i++){
             const Frame &a=f[i];

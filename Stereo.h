@@ -73,7 +73,7 @@ bool center(long long samples){
 
 // Estimate stereo width and common content before risking center extraction.
 // Return 0 for a plain mix, 1 for center masking, 2 for opposite polarity.
-int prepareAudio(bool single){
+int prepareAudio(){
     FILE* src=fopen("stereo.raw","rb");
     if(!src)return -1;
     float x[8192],mono[4096];
@@ -89,7 +89,7 @@ int prepareAudio(bool single){
     if(!samples||ferror(src)||!isfinite(l+r+c)){fclose(src);return -1;}
     double corr=c/sqrt(l*r+1e-40);
     bool balanced=fmin(l,r)>.65*fmax(l,r);
-    if(single&&balanced&&corr>.48&&corr<.975){
+    if(balanced&&corr>.48&&corr<.975){
         fclose(src);
         return center(samples)?1:-1;
     }
