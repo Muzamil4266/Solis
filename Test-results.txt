@@ -1,0 +1,52 @@
+Solis 1.7 test notes
+====================
+
+The same C++ source was tested on Linux with the CPU libraries. The Windows
+x64 build was cross-compiled. The Tk workflow was tested with simulated
+widgets. Test real playback and performance on your own Windows device.
+
+All eight user-supplied originals were run through both modes with smoothing
+off and on. All 32 WAVs matched the sample counts of the 1.6.1 renders
+at 48 kHz, 24-bit mono. The figures below use the internal loudness meter.
+
+Recording   Mode       Clean LUFS   Smooth LUFS   Speaker cuts
+    1       multiple      -16.24        -16.25          off
+    1       single        -16.23        -16.25            0
+    2       multiple      -16.14        -16.15          off
+    2       single        -16.15        -16.16            0
+    3       multiple      -16.24        -16.26          off
+    3       single        -16.20        -16.22            0
+    4       multiple      -16.10        -16.10          off
+    4       single        -16.09        -16.09            0
+    5       multiple      -16.00        -16.00          off
+    5       single        -16.00        -16.00            0
+    6       multiple      -16.05        -16.05          off
+    6       single        -16.05        -16.05            0
+    7       multiple      -16.01        -16.01          off
+    7       single        -16.01        -16.01            0
+    8       multiple      -16.00        -16.00          off
+    8       single        -16.00        -16.00            0
+
+No extra speaker cuts were triggered on the eight real recordings.
+The base denoiser still attenuates voices. The presence of a speaker
+model does not prove that it removed an unwanted speaker.
+
+Listening checks against 1.6.1
+1 at 104.1 s. The word ending is still incomplete. Some consonant detail
+and a little of the background return.
+3 near 4.5 s. Check for residual rubbing around the pause.
+4 near 1.77 s. The impact during speech is still partly audible.
+5 from 176 to 179 s. The quieter speaker is more audible in Multiple
+mode. The section measures -51.9 dBFS RMS versus -64.0 in Single mode.
+The recovered speech still has gaps. RMS measures all sound, not clarity.
+6 near 117 s. The wind burst is strongly reduced.
+
+Synthetic control tests
+The bundled interruption sample was generated with Flite voices rms and
+slt. Run Check Solis.bat for the local test. The isolated interruption is
+around 14.5 to 17 seconds. Its level relative to earlier narration dropped
+by about 21 dB in Single mode compared with Multiple. For separate balanced
+turns, overlapping speech and solo narration the speaker filter made no
+extra cuts. These are four controlled examples, not general accuracy rates.
+
+No user audio, reference profiles or recordings from the test ZIP are included.

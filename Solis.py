@@ -59,7 +59,7 @@ def clock(seconds):
     return (f'{h}:' if h else '')+f'{m:02d}:{s:02d}'
 
 
-def render(source, dest, events, cancel, *, smooth_start=None):
+def render(source, dest, events, cancel, *, smooth_start=None, mode="multiple", preview=True):
     with tempfile.TemporaryDirectory(prefix='Solis-', dir=dest.parent) as folder:
         work = Path(folder)
         def overview():
@@ -136,13 +136,15 @@ def render(source, dest, events, cancel, *, smooth_start=None):
             if (work/'output.raw').stat().st_size!=(work/'voice.raw').stat().st_size:
                 raise RuntimeError('Smoothed audio length check failed.')
             raw=['-f','f32le','-ar','48000','-ac','1']
-            run(ff+raw+['-ss',f'{smooth_start/100:.2f}','-i','output.raw','-t','15',
-                        '-c:a','pcm_s16le','After.wav'])
+            if preview:
+                run(ff+raw+['-ss',f'{smooth_start/100:.2f}','-i','output.raw','-t','15',
+                            '-c:a','pcm_s16le','After.wav'])
             run(ff+raw+['-i','output.raw','-c:a','pcm_s24le','result.wav'],phase=(94,99))
             if cancel.is_set():
                 raise InterruptedError
-            overview()
-            os.replace(work/'After.wav',dest.parent/'After.wav')
+            if preview:
+                overview()
+                os.replace(work/'After.wav',dest.parent/'After.wav')
             os.replace(work/'result.wav',dest)
             return stats
         events.put(('status','Reading your recording…'))
@@ -157,22 +159,31 @@ def render(source, dest, events, cancel, *, smooth_start=None):
             raise ValueError('Free up space on the temporary drive and try again.')
         events.put(('status','Analyzing channels and sound levels…'))
         events.put(('progress',13))
-        stats=run([str(ENGINE),'--auto'],True)
+        if mode not in ("single","multiple"):
+            raise ValueError("Choose a cleanup mode.")
+        if mode=="single":
+            try:
+                os.link(HOME/'speaker.onnx',work/'speaker.onnx')
+            except OSError:
+                shutil.copyfile(HOME/'speaker.onnx',work/'speaker.onnx')
+        stats=run([str(ENGINE),'--'+mode],True)
         if (work/'output.raw').stat().st_size!=size:
             raise RuntimeError('Audio length check failed.')
         events.put(('status','Preparing your recording…'))
         events.put(('progress',94))
         raw=['-f','f32le','-ar','48000','-ac']
-        start=f'{stats[5]/100:.2f}'
-        for title,channels,name in [('Before','2','stereo.raw'),('After','1','output.raw')]:
-            mix=['-af','pan=mono|c0=0.5*c0-0.5*c1'] if channels=='2' and stats[6]==2 else []
-            run(ff+raw+[channels,'-ss',start,'-i',name,'-t','15']+mix+
-                ['-ac','1','-c:a','pcm_s16le',title+'.wav'])
-            os.replace(work/(title+'.wav'),dest.parent/(title+'.wav'))
+        if preview:
+            start=f'{stats[5]/100:.2f}'
+            for title,channels,name in [('Before','2','stereo.raw'),('After','1','output.raw')]:
+                mix=['-af','pan=mono|c0=0.5*c0-0.5*c1'] if channels=='2' and stats[6]==2 else []
+                run(ff+raw+[channels,'-ss',start,'-i',name,'-t','15']+mix+
+                    ['-ac','1','-c:a','pcm_s16le',title+'.wav'])
+                os.replace(work/(title+'.wav'),dest.parent/(title+'.wav'))
         run(ff+raw+['1','-i','output.raw','-c:a','pcm_s24le','result.wav'],phase=(95,99))
         if cancel.is_set():
             raise InterruptedError
-        overview()
+        if preview:
+            overview()
         os.replace(work/'result.wav',dest)
         return stats
 
@@ -188,10 +199,116 @@ def save_copy(source, target):
             os.link(staged,target)
 
 
+class BatchProgress:
+    """Combine each recording's progress into one equally weighted bar."""
+    def __init__(self, events, count):
+        self.events, self.count = events, count
+        self.index = 0
+        self.last = -1
+
+    def put(self, event):
+        kind, value = event
+        if kind == 'progress':
+            pct = (100*self.index + value)//self.count
+            if pct > self.last:
+                self.last = pct
+                self.events.put(('batch_progress',pct))
+
+    def start(self, index, action, path):
+        self.index = index
+        self.events.put(('batch_file',(index+1,self.count,action,path.name)))
+        self.put(('progress',0))
+
+
+def batch_render(inputs, folder, mode, events, cancel, cleaned=None):
+    # Each file gets its own native process, profile and working directory.
+    smooth = cleaned is not None
+    results, errors, unchanged = [], [], []
+    meter = BatchProgress(events,len(inputs))
+    for i,source in enumerate(inputs):
+        if cancel.is_set():
+            raise InterruptedError
+        meter.start(i,'Smoothing' if smooth else 'Cleaning',source)
+        out = folder/f'{i:06d}.wav'
+        try:
+            folder.mkdir(parents=True,exist_ok=True)
+            stats = render(cleaned[i] if smooth else source,out,meter,cancel,
+                           smooth_start=0 if smooth else None,mode=mode,preview=False)
+            if smooth and not stats[0]:
+                unchanged.append(source.name)
+                out = cleaned[i]
+            results.append((source,out))
+        except InterruptedError:
+            raise
+        except (OSError,RuntimeError,ValueError) as exc:
+            errors.append(f'{source.name} — {str(exc)[:160]}')
+        meter.put(('progress',100))
+    if cancel.is_set():
+        raise InterruptedError
+    return results, errors, unchanged
+
+
+def batch_save(items, folder, smooth, events):
+    suffix = ' - Solis Smooth' if smooth else ' - Solis'
+    meter = BatchProgress(events,len(items))
+    errors = []
+    for i,(source,wav) in enumerate(items):
+        meter.start(i,'Saving',source)
+        # Never replace an input, a previous run or another same-stem export.
+        base = source.stem[:180] + suffix
+        number = 1
+        try:
+            while True:
+                tag = '' if number == 1 else f' ({number})'
+                target = folder/(base+tag+'.wav')
+                if not target.exists():
+                    try:
+                        save_copy(wav,target)
+                        break
+                    except FileExistsError:
+                        if not target.exists():
+                            raise
+                number += 1
+        except OSError as exc:
+            errors.append(f'{source.name} — {str(exc)[:160]}')
+        meter.put(('progress',100))
+    return len(items)-len(errors),errors,folder
+
+
+def choose_mode(root):
+    root.title('Solis 1.7.1')
+    root.configure(bg='#101922')
+    sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
+    root.geometry(f'{min(sw,850)}x{min(sh-60,560)}')
+    try:
+        root.state('zoomed')
+    except tk.TclError:
+        pass
+    panel=tk.Frame(root,bg='#101922')
+    panel.pack(expand=True,fill='x',padx=24)
+    def enter(mode):
+        panel.destroy()
+        root.workspace=Solis(root,mode)
+    tk.Label(panel,text='Solis',font=('Segoe UI',32,'bold'),bg='#101922',fg='#ffc776').pack()
+    tk.Label(panel,text='Choose one mode for all selected recordings',font=('Segoe UI',14),
+             bg='#101922',fg='#edf4f7').pack(pady=(0,16))
+    for mode,desc in [('single','For solo narration and videos. Favors the person who speaks the most. Other voices may remain during overlap.'),
+                      ('multiple','For podcasts, interviews and conversations. Keeps all voices, including quieter speakers. Both modes reduce background noise.')]:
+        b=tk.Button(panel,text=mode.title()+' Speaker Cleanup',command=lambda m=mode:enter(m),
+                    bg='#263c4b',activebackground='#ffc776',activeforeground='#101922',
+                    fg='#edf4f7',font=('Segoe UI',14,'bold'),width=30,pady=10,
+                    relief='flat',cursor='hand2',highlightcolor='#ffc776')
+        b.pack(pady=(10,5))
+        b.bind('<Return>',lambda event,w=b:w.invoke())
+        tk.Label(panel,text=desc,wraplength=min(540,sw-80),justify='center',
+                 bg='#101922',fg='#bfd2dd',font=('Segoe UI',11)).pack(pady=(0,10))
+
+
 class Solis:
-    def __init__(self,root):
+    def __init__(self,root,mode):
+        self.mode=mode
         self.root=root
-        root.title('Solis 1.6.1')
+        root.title('Solis 1.7.1')
         bg,fg,gold='#101922','#edf4f7','#ffc776'
         root.configure(bg=bg,padx=22,pady=12)
         root.resizable(True,True)
@@ -210,6 +327,12 @@ class Solis:
         self.temp=tempfile.TemporaryDirectory(prefix='Solis-')
         self.result=Path(self.temp.name)/'Solis.wav'
         self.clean=self.result
+        self.batch_dir=self.clean.parent/'batch'
+        self.batch=()
+        self.batch_smoothed=False
+        self.clean_items=[]
+        self.smooth_items=[]
+        self.batch_line=''
         self.polished=self.clean.parent/'smooth'/'Solis.wav'
         self.polished.parent.mkdir()
         self.can_smooth=False
@@ -242,9 +365,9 @@ class Solis:
             return w
         f=row()
         label(f,'Solis',24,gold)
-        label(f,'     VOICE CLEANUP',10,muted)
+        label(f,'     '+mode.title()+' Speaker',10,muted)
         self.clear_button=button(f,'Clear Workspace',self.clear_workspace,side='right')
-        self.open=button(f,'Open recording',self.choose,True,side='right')
+        self.open=button(f,'Open recordings',self.choose,True,side='right')
         card=tk.Frame(root,bg=panel,padx=18,pady=10)
         card.pack(fill='both',expand=True,pady=8)
         f=row(card,panel)
@@ -268,7 +391,11 @@ class Solis:
         label(self.compare,'Quick comparison    ',10,muted)
         self.players=[button(self.compare,n,lambda title=n:self.play(title)) for n in ('Before','After')]
         self.toggle=button(self.compare,'Voice Smoothing   •   OFF',self.switch,side='right')
-        f=row()
+        self.batch_actions=row()
+        self.batch_save_button=button(self.batch_actions,'Save All Recordings',self.save_all,True,side='right')
+        self.batch_toggle=button(self.batch_actions,'Voice Smoothing',self.smooth_all)
+        self.batch_actions.pack_forget()
+        self.footer=f=row()
         label(f,'48 kHz   /   24-bit mono WAV',10,muted)
         label(f,'F11   Full screen      •      Esc   Exit full screen',10,muted,side='right')
         self.update()
@@ -283,14 +410,22 @@ class Solis:
 
     def update(self):
         self.open.config(state='disabled' if self.busy else 'normal')
-        self.abort.config(state='normal' if self.busy in ('clean','smooth') and not self.clearing else 'disabled')
+        self.abort.config(state='normal' if self.busy in ('clean','smooth','batch_clean','batch_smooth') and not self.clearing else 'disabled')
+        if self.batch:
+            state='normal' if self.ready and not self.busy else 'disabled'
+            self.batch_save_button.config(state=state)
+            self.batch_toggle.config(state=state,text='Voice Smoothing   •   '+('ON' if self.batch_smoothed else 'OFF'),
+                                     bg='#236965' if self.batch_smoothed else '#243646')
+            self.track.config(text=('SMOOTHED' if self.batch_smoothed else 'CLEANED') if self.ready else '')
+            self.draw()
+            return
         enabled=self.result==self.polished
         self.toggle.config(text=('Voice Smoothing   •   Working…' if self.busy=='smooth' else
                                  'Voice Smoothing   •   ON' if enabled else 'Voice Smoothing   •   OFF'),
                            bg='#236965' if enabled else '#243646',
                            state='normal' if self.ready and self.can_smooth and not self.busy else 'disabled')
         self.clear_button.config(state='normal' if self.source and not self.clearing
-                                 and self.busy!='save' else 'disabled')
+                                 and self.busy not in ('save','batch_save') else 'disabled')
         self.track.config(text=('SMOOTHED' if enabled else 'CLEANED') if self.ready else '')
         self.draw()
         for w in [self.save,self.full,self.stop]+self.players:
@@ -304,6 +439,15 @@ class Solis:
         c.delete('all')
         self.file_label.config(wraplength=max(140,w-155))
         self.info.config(wraplength=max(140,w-120))
+        if self.batch:
+            if self.busy:
+                line=self.batch_line or 'Preparing batch…'
+            elif self.ready:
+                line=f'{len(self.clean_items)} recordings   •   '+('Smoothed' if self.batch_smoothed else 'Cleaned')
+            else:
+                line='No batch ready'
+            c.create_text(w/2,h/2,text=line,fill='#61cec2',font=('Segoe UI',16,'bold'),width=w-8,justify='center')
+            return
         duration,peaks=self.views.get(self.result,(0,[]))
         if not self.ready or not peaks:
             text=('Clearing workspace…' if self.clearing else 'Processing recording…' if self.busy
@@ -333,7 +477,7 @@ class Solis:
             c.create_line(x,0,x,c.winfo_height()-24,fill='#ffffff',width=2,tags='cursor')
 
     def clear_workspace(self):
-        if self.busy=='save' or self.clearing:
+        if self.busy in ('save','batch_save') or self.clearing:
             return
         self.play()
         if self.busy:
@@ -349,6 +493,8 @@ class Solis:
         # all exports are outside this list, even if the user renames a file.
         self.clearing=False
         try:
+            if self.batch_dir.exists():
+                shutil.rmtree(self.batch_dir)
             for item in (self.clean,self.polished,self.clean.parent/'Before.wav',
                          self.clean.parent/'After.wav',self.polished.parent/'After.wav'):
                 item.unlink(missing_ok=True)
@@ -359,6 +505,13 @@ class Solis:
             messagebox.showerror('Solis',str(exc))
             return False
         self.source=None
+        if self.batch:
+            self.batch_layout(False)
+        self.batch=()
+        self.smooth_items=[]
+        self.clean_items=[]
+        self.batch_smoothed=False
+        self.batch_line=''
         self.ready=self.can_smooth=False
         self.start_frame=0
         self.result=self.clean
@@ -426,20 +579,104 @@ class Solis:
                 self.events.put(('error',str(exc)))
         threading.Thread(target=worker).start()
 
+    def batch_layout(self, active):
+        if active:
+            self.actions.pack_forget()
+            self.compare.pack_forget()
+            self.batch_actions.pack(fill='x',pady=5,before=self.footer)
+        else:
+            self.batch_actions.pack_forget()
+            self.actions.pack(fill='x',pady=5,before=self.footer)
+            self.compare.pack(fill='x',pady=5,before=self.footer)
+
+    def begin_batch(self, paths):
+        self.batch = paths
+        self.source = paths[0]
+        self.batch_layout(True)
+        self.name.set(f'{len(paths)} recordings   •   {self.mode.title()} Speaker Cleanup')
+        self.status.set('Preparing recordings…')
+        self.launch('batch_clean',lambda:batch_render(
+            paths,self.batch_dir/'clean',self.mode,self.events,self.cancel))
+
+    def smooth_all(self):
+        if self.busy or not self.ready:
+            return
+        if self.batch_smoothed:
+            self.batch_smoothed = False
+        elif self.smooth_items:
+            self.batch_smoothed = True
+        else:
+            sources,cleaned = zip(*self.clean_items)
+            self.progress(0)
+            self.launch('batch_smooth',lambda:batch_render(
+                sources,self.batch_dir/'smooth',self.mode,self.events,self.cancel,cleaned))
+            return
+        self.status.set('Save All will export the selected set.')
+        self.update()
+
+    def save_all(self):
+        if self.busy or not self.ready:
+            return
+        folder = filedialog.askdirectory(parent=self.root,title='Choose a folder for all WAV files',
+                                         initialdir=self.source.parent,mustexist=True)
+        if folder:
+            items = self.smooth_items if self.batch_smoothed else self.clean_items
+            self.progress(0)
+            self.launch('batch_save',lambda:batch_save(items,Path(folder),self.batch_smoothed,self.events))
+
+    def batch_done(self, kind, data):
+        errors, unchanged = [], []
+        if kind=='batch_save':
+            count,errors,folder = data
+            self.status.set(f'Saved {count} of {count+len(errors)} recordings in {folder}')
+        elif kind in ('batch_clean','batch_smooth'):
+            items,errors,unchanged = data
+            if kind=='batch_clean':
+                self.clean_items = items
+                self.ready = bool(items)
+            elif not errors:
+                self.smooth_items = items
+                self.batch_smoothed = True
+            if kind=='batch_smooth' and errors:
+                self.status.set('Smoothing incomplete. Cleaned set retained. Retry smoothing or save the cleaned set.')
+            elif not items:
+                self.status.set('No recordings processed. Check the files and try again.')
+            else:
+                self.status.set(f'{len(items)} of {len(self.batch)} recordings ready. Save All exports this set.')
+        else:
+            self.status.set('Batch cancelled.' if kind=='cancel' else 'Batch could not finish.')
+            if kind=='error':
+                messagebox.showerror('Solis',data)
+            self.progress(100 if self.ready else 0)
+            self.update()
+            return
+        self.progress(100)
+        self.update()
+        if errors or unchanged:
+            lines = []
+            if errors:
+                lines.append(f'{len(errors)} failed')
+                lines.extend(errors[:6])
+            if unchanged:
+                lines.append(f'{len(unchanged)} had too little speech for smoothing. Their cleaned audio was retained.')
+                lines.extend(unchanged[:6])
+            messagebox.showwarning('Solis batch report','\n'.join(lines),parent=self.root)
+
     def choose(self):
         if self.busy or self.closing:
             return
         self.play()
-        path=filedialog.askopenfilename(parent=self.root,title='Solis  •  Choose a recording',
+        paths=filedialog.askopenfilenames(parent=self.root,title='Solis  •  Select one or more recordings',
                 filetypes=[('Recordings',AUDIO+' '+VIDEO),('Audio',AUDIO),('Video',VIDEO),('All files','*.*')])
-        if not path:
+        if not paths or not self.reset():
             return
-        if not self.reset():
-            return
-        self.source=Path(path).resolve()
+        paths=tuple(Path(p).resolve() for p in paths)
+        if len(paths)>1:
+            return self.begin_batch(paths)
+        self.source=paths[0]
         self.name.set(self.source.name)
         self.status.set('Opening recording…')
-        self.launch('clean',lambda:render(self.source,self.result,self.events,self.cancel))
+        self.launch('clean',lambda:render(self.source,self.result,self.events,self.cancel,mode=self.mode))
 
     def export(self):
         self.play()
@@ -465,6 +702,17 @@ class Solis:
             self.status.set('Playback finished.' if not code else 'Could not play audio. Check the Windows output device.')
         while not self.events.empty():
             kind,data=self.events.get_nowait()
+            if kind=='batch_file':
+                if not self.clearing:
+                    i,n,action,name=data
+                    self.batch_line=f'{action}   {i} / {n}'
+                    self.status.set(name if len(name)<=68 else name[:36]+'…'+name[-28:])
+                    self.draw()
+                continue
+            if kind=='batch_progress':
+                if not self.clearing:
+                    self.progress(data)
+                continue
             if self.clearing and kind in ('status','progress','wave'):
                 continue
             if kind=='wave':
@@ -480,7 +728,9 @@ class Solis:
                     continue
                 self.status.set('Reading your recording…' if data<13 else
                                 'Analyzing the full recording…' if data<33 else
-                                'Cleaning speech…' if data<77 else
+                                'Analyzing speech and noise…' if data<57 or (self.mode=='multiple' and data<76) else
+                                'Comparing voices across the recording…' if data<76 else
+                                'Preparing cleanup…' if data<77 else
                                 'Balancing voice levels…' if data<87 else
                                 'Checking loudness and peaks…' if data<94 else
                                 'Preparing WAV and playback…')
@@ -491,6 +741,10 @@ class Solis:
                 if self.clearing:
                     self.reset()
                     continue
+                if self.batch:
+                    self.batch_line=''
+                    self.batch_done(kind,data)
+                    continue
                 if kind=='clean':
                     self.start_frame=data[5]
                     self.can_smooth=data[4]>=10
@@ -499,6 +753,12 @@ class Solis:
                     self.status.set('Ready. Play the full recording or save your WAV.'
                                     if data[4]>=10 else ('Speech uncertain. Used light filtering to preserve quiet sounds.'
                                     if data[10] else 'Little speech detected. Boost withheld. Listen before saving.'))
+                    if self.mode=='single' and data[4]>=10:
+                        turns=int(data[16])
+                        if turns:
+                            self.status.set(f'Ready. Reduced {turns} possible interruptions. Preview before saving.')
+                        else:
+                            self.status.set('Ready. No clear interruptions found. Check the result before saving.')
                 elif kind=='smooth':
                     self.progress(100)
                     if data[0]:
@@ -520,7 +780,7 @@ class Solis:
     def close(self):
         if self.busy:
             self.closing=True
-            if self.busy in ('clean','smooth'):
+            if self.busy in ('clean','smooth','batch_clean','batch_smooth'):
                 self.cancel.set()
             return
         self.play()
@@ -536,5 +796,5 @@ if __name__=='__main__':
         except (AttributeError,OSError):
             pass
     root=tk.Tk()
-    app=Solis(root)
+    choose_mode(root)
     root.mainloop()

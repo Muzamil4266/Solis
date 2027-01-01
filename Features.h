@@ -74,7 +74,7 @@ struct Adaptive {
         double next=follow(clarity,lift,.11,.13),de=follow(ess,harsh,.72,.16);
         for(int j=0;j<N;j++){
             double u=double(j+1)/N,v=x[j];
-            x[j]=v+.115*(clarity+(next-clarity)*u)*presence.tick(v)
+            x[j]=v+.19*(clarity+(next-clarity)*u)*presence.tick(v)
                   -.38*(ess+(de-ess)*u)*sibilance.tick(v);
         }
         clarity=next;ess=de;

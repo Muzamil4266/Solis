@@ -42,7 +42,7 @@ struct VoiceProfile {
 
 struct DynamicEQ {
     double smoother[VoiceProfile::B]={},res[H+1]={};
-    double power[H+2]={};
+    double power[H+2]={},persistent[9]={};
     // Overlapping soft transitions keep the gain curve continuous.
     void apply(Bin *a,const VoiceProfile &v,double rms,const double *energy){
         const double lvl=db(rms);
@@ -65,6 +65,13 @@ struct DynamicEQ {
             if(i==7)harsh=2.6*SpeechContext::ramp(relative,-17,-2);
             double target=bound(gain[i]-fmin(excess*ratio,1.9)-harsh,
                                 i==7?-4.6:(i==6?-3.8:-2.3),2.4);
+            // Ease off brief consonants and voices with little high-band energy.
+            if(i>=6 && target<0){
+                double evidence=SpeechContext::ramp(relative,v.ref[i]+1,v.ref[i]+10);
+                persistent[i]+=(evidence-persistent[i])*.18;
+                double brightness=SpeechContext::ramp(v.ref[i],-36,-17);
+                target*=.25+.35*brightness+.40*persistent[i];
+            }
             double speed=target<smoother[i]?(i>=6?.72:.42):.17;
             smoother[i]+=speed*(target-smoother[i]);
         }
@@ -89,7 +96,7 @@ struct DynamicEQ {
                 double target=SpeechContext::ramp(contrast,3,6.5)*
                               SpeechContext::ramp(db(sqrt(center)/H),-56,-35);
                 res[j]+=(target-res[j])*(target>res[j]?.43:.21);
-                g-=res[j]*(j<48?1.7:2.3);
+                g-=res[j]*(j<48?1.45:1.65);
             }
             double scale=amp(active*bound(g,j>=197?-4.8:-3.95,2.4));
             a[j].r*=scale;a[j].i*=scale;

@@ -26,7 +26,7 @@ struct Meter{
         return -140;
     }
 };
-struct Frame{float level,peak,prob,period,retained,brightness,raw,crest,support,cut;bool anchor;};
+struct Frame{float level,peak,prob,period,retained,brightness,raw,crest,support,cut,speakerCut,recover,hit;bool anchor;};
 #include "Timeline.h"
 #include "SpeechContext.h"
 #include "Master.h"
@@ -34,12 +34,15 @@ struct Frame{float level,peak,prob,period,retained,brightness,raw,crest,support,
 int fail(const char* s){fprintf(stderr,"%s\n",s);return 1;}
 void report(int pct){static int last=-1;if(last!=pct){printf("%d\n",pct);fflush(stdout);last=pct;}}
 #include "VoicePolish.h"
+#include "Speaker.h"
+#include "Recovery.h"
 int main(int argc,char**argv){
     if(argc==2&&!strcmp(argv[1],"--smooth"))return polish();
     if(argc==2&&!strcmp(argv[1],"--play"))return playFile(false);
     if(argc==2&&!strcmp(argv[1],"--check-wav"))return playFile(true);
-    if(argc!=2||strcmp(argv[1],"--auto"))return fail("Open Start Solis.bat instead.");
-    int spatial=prepareAudio();
+    bool single=argc==2&&!strcmp(argv[1],"--single");
+    if(!single&&(argc!=2||strcmp(argv[1],"--multiple")))return fail("Open Start Solis.bat instead.");
+    int spatial=prepareAudio(single);
     if(spatial<0)return fail("Cannot analyze recording. Check disk space.");
     report(25);
 #ifdef _WIN32
@@ -111,7 +114,7 @@ int main(int argc,char**argv){
     Features features;
     double blend=0;
     for(int i=0;i<count+2;i++){
-        report(33+43*i/(count+2));
+        report(33+(single?24:42)*i/(count+2));
         memset(x,0,sizeof x);
         if(i<count && fread(x,4,N,in)!=(size_t)(i==count-1?total-(long long)i*N:N))return fail("Read error.");
         for(int j=0;j<N;j++){
@@ -171,9 +174,17 @@ int main(int argc,char**argv){
     // Allow up to 3 dB for low-level material (mono-to-stereo conversion loss).
     if(preserve)makeup=-db(pre)+bound(-26-level,0,3.01);
     SpeechContext context;
+    SpeakerFocus speaker;
+    if(single){
+        report(57);
+        if(!speaker.analyze(in,frames,count,pre))return fail("Speaker analysis failed. Check speaker.onnx, sherpa-onnx-c-api.dll and onnxruntime.dll.");
+        rewind(in);
+    }
     report(76);
     if(confident)context.analyze(frames,count,timeline);
     if(context.usable)timeline.refine(frames,count);
+    Recovery recovery;
+    if(confident)recovery.plan(frames,count,!single,reference,noise,timeline);
     Adaptive adaptive;
     double gate=1,lev=0,prev=0;
     for(int i=0;i<count;i++){
@@ -207,11 +218,17 @@ int main(int argc,char**argv){
         double protect=context.attenuation(frames,i,count,db(pre)+makeup+6.);
         double support=context.usable?frames[i].support:1.;
         double gain=gate*amp(makeup+lev*support+action+protect);
+        float original[N];
+        if(confident){
+            if(fread(original,4,n,in)!=(size_t)n)return fail("Cannot read speech recovery data.");
+            gain*=amp(-frames[i].speakerCut);
+        }
         if(!i)prev=gain;
         for(int j=0;j<n;j++){
             double v=x[j]*(prev+(gain-prev)*(j+1)/N);
             x[j]=v;
         }
+        if(confident)recovery.apply(x,original,n,frames[i],pre,amp(makeup+fmin(lev,3.)-frames[i].speakerCut));
         if(context.usable)timeline.repair(x,i,count);
         master.measure(frames[i],x,n);
         prev=gain;
@@ -221,8 +238,8 @@ int main(int argc,char**argv){
     double sum=0,best=0;
     int start=0;
     for(int i=0;i<count;i++){
-        sum+=frames[i].prob*(context.usable?frames[i].support:1);
-        if(i>=1500)sum-=frames[i-1500].prob*(context.usable?frames[i-1500].support:1);
+        sum+=frames[i].prob*(frames[i].speakerCut>0?0:1)*(context.usable?frames[i].support:1);
+        if(i>=1500)sum-=frames[i-1500].prob*(frames[i-1500].speakerCut>0?0:1)*(context.usable?frames[i-1500].support:1);
         if(i>=1499&&sum>best){best=sum;start=i-1499;}
     }
     fclose(in);remove("input.raw");
@@ -230,5 +247,5 @@ int main(int argc,char**argv){
     if(fclose(out))return fail("Output disk full.");
     if(!master.finish(frames,count,total,confident,db(pre)+makeup,timeline,context.usable))return fail("Cannot master WAV. Check temporary disk space.");
     free(master.meter.energy);free(frames);remove("mix.raw");
-    printf("STATS %d %.1f %.1f %.1f %d %d %d %.3f %.2f %.2f %d %.2f %.2f %d\n",level,db(pre),makeup,db(master.highest),confident?voice.count:0,start,spatial,noise,master.measured,master.correction,int(preserve),master.finalLU,db(master.finalPeak),timeline.impulses);
+    printf("STATS %d %.1f %.1f %.1f %d %d %d %.3f %.2f %.2f %d %.2f %.2f %d %d %.3f %d\n",level,db(pre),makeup,db(master.highest),confident?voice.count:0,start,spatial,noise,master.measured,master.correction,int(preserve),master.finalLU,db(master.finalPeak),timeline.impulses,speaker.size,speaker.share,speaker.changed);
 }

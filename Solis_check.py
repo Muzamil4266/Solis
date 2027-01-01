@@ -6,6 +6,10 @@ from pathlib import Path
 with tempfile.TemporaryDirectory() as folder:
     out=Path(folder)/'Solis.wav'
     stats=render(HOME/'Solis quiet sample.wav',out,queue.Queue(),threading.Event())
+    assert stats[14:]==[0,0,0], "Multiple mode must skip speaker analysis"
+    focus=render(HOME/"Solis quiet sample.wav",out.parent/"single.wav",queue.Queue(),threading.Event(),mode="single")
+    assert focus[14]>0 and focus[16]==0, "Check speaker model and solo fallback"
+    print("Both cleanup modes passed. Analyzed voice segments",int(focus[14]))
     assert int(subprocess.check_output([str(ENGINE),'--check-wav'],cwd=folder))==406320
     print('Final LUFS',stats[11],'Estimated dBTP',stats[12],'Detected frames',stats[4])
     if not (406320*3<=out.stat().st_size<406320*3+4096 and -10<stats[3]<=-1 and stats[4]>200 and abs(stats[11]+16)<1 and stats[12]<=-1):
@@ -76,3 +80,22 @@ with tempfile.TemporaryDirectory() as folder:
     save_copy(polished,root/'polished-export.wav')
     assert (root/'polished-export.wav').read_bytes()==polished.read_bytes()
 print('Solis passed Voice Smoothing, loudness, duration and cache tests.')
+
+# The isolated, louder speaker starts around 14.5 s. Compare the same
+# acoustic interval in both exports, independent of preview selection.
+from Solis import decoder
+with tempfile.TemporaryDirectory() as folder:
+    root=Path(folder)
+    levels={}
+    for mode in ('multiple','single'):
+        out=root/(mode+'.wav')
+        stats=render(HOME/'Solis interruption sample.wav',out,queue.Queue(),threading.Event(),mode=mode)
+        assert bool(stats[16])==(mode=='single')
+        pcm=subprocess.check_output([decoder(),'-v','error','-i',str(out),'-ar','16000','-f','s16le','-'])
+        samples=array('h',pcm)
+        levels[mode]=rms_db(samples[232000:272000])-rms_db(samples[:216000])
+    reduction=levels['multiple']-levels['single']
+    print('Interruption reduction relative to narration (dB)',round(reduction,1))
+    if reduction<12:
+        raise RuntimeError('Check the two speaker modes and model version.')
+print('Solis passed the isolated interruption test.')
